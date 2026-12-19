@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -193,6 +194,30 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(result, 0)
         # The pointer existed while running and is cleaned up afterwards.
         self.assertFalse(engine.info_file(self.paths).exists())
+
+    def test_a_stop_request_ends_a_healthy_engine_promptly(self):
+        # The app quitting asks the detached supervisor to exit (instead of after
+        # 30 idle minutes), and it takes the server down with it.
+        engine.touch(self.paths)
+
+        def healthy_then_quit(*_args: object) -> bool:
+            engine.request_stop(self.paths)
+            return True
+
+        started = time.monotonic()
+        with patch.object(engine, "_healthy", healthy_then_quit):
+            result = engine.supervise(
+                self.paths,
+                [sys.executable, "-c", "import time; time.sleep(60)", "--port", "1"],
+            )
+        self.assertEqual(result, 0)
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertFalse(engine.info_file(self.paths).exists())
+
+    def test_a_stop_request_from_before_the_engine_started_is_ignored(self):
+        engine.request_stop(self.paths)
+        os.utime(engine.stop_file(self.paths), (1, 1))  # An old request.
+        self.assertFalse(engine._stop_requested(self.paths, time.time()))
 
     def test_an_unstartable_server_exits_for_fallback(self):
         with patch.object(engine, "_healthy", lambda *a: False):

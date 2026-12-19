@@ -280,11 +280,12 @@ Apple offers [on-device dictation in supported configurations](https://support.a
 and Windows [Voice Access can work offline](https://support.microsoft.com/en-au/accessibility/windows/voice-access/set-up-voice-access).
 Offline operation is therefore not unique to this app.
 
-**Does it shorten or rephrase?** The engine has an experimental, opt-in text
-rewrite adapter, but it is intentionally not part of the first-run experience or
-required workflow. The desktop app currently prioritizes faithful transcription.
-Any future rewrite UI should keep the original, show changes for review, and never
-send text to an external provider without clear consent.
+**Does it shorten or rephrase?** Only if you ask it to. Settings → Dictation has an
+optional **Concise drafts** card: connect a local text service or your own HTTPS
+service, then choose **Make concise** on a transcript. The original is kept, the
+shorter draft is shown for review, and nothing is copied until you choose to. No
+text leaves your computer unless you set up a service and ask for a draft. It is
+not part of first-run setup; plain transcription is the default.
 
 ## Build from source
 
@@ -339,7 +340,7 @@ published release source, while the macOS, Windows, and Linux downloads are
 prebuilt from that same tagged app version. Their dependency setup differs by
 platform and package type, but they use the same app workflows after launch.
 
-Requires Python 3.10+, ALSA/PipeWire, and a Wayland desktop.
+Requires Python 3.10+, ALSA/PipeWire, and a Wayland or X11 desktop (the installer adds `wl-clipboard` and `xclip`).
 
 ```bash
 ./install.sh
@@ -492,6 +493,13 @@ dictate-toggle --copy-last   # recover from clipboard failure without inference
 dictate-toggle --discard     # explicitly delete retained audio
 dictate-toggle --devices     # list ALSA input names
 dictate-toggle --doctor      # validate settings and required files/executables
+dictate-toggle --setup       # first-run setup in a terminal (model, microphone, language)
+dictate-toggle --record      # start a recording and follow its progress
+dictate-toggle --watch       # follow the current session's progress
+dictate-toggle --setup-rewrite  # configure the optional concise-draft service
+dictate-toggle --concise     # make a concise draft of the last transcript
+dictate-toggle --review      # show the last draft next to the original
+dictate-toggle --copy-concise   # copy the reviewed concise draft
 ```
 
 Recordings are bounded to `max_seconds` (default 300, maximum 600), 16 kHz mono

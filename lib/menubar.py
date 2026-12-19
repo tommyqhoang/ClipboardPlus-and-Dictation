@@ -793,7 +793,8 @@ class Controller(NSObject):  # type: ignore[misc]
 
     @objc.python_method
     def open_window(self, page: str) -> None:
-        open_app_window(page)
+        if not open_app_window(page):
+            d.notify(d.Config(self.paths), OPEN_FAILED)
 
     def applicationShouldHandleReopen_hasVisibleWindows_(
         self, _app: Any, _has_visible_windows: bool
@@ -864,6 +865,7 @@ class Controller(NSObject):  # type: ignore[misc]
 
     def quit_(self, _sender: Any) -> None:
         self.clip.stop()
+        workflow.release_engine(self.paths)
         if self.store is not None:
             self.store.close()
             self.store = None
@@ -1264,15 +1266,27 @@ class Controller(NSObject):  # type: ignore[misc]
         self.open_window("--clipboard")
 
 
-def open_app_window(page: str = "") -> None:
-    """Start the window; a running window is asked to show itself instead."""
-    subprocess.Popen(
-        desktop.relaunch("app", *([page] if page else [])),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
+OPEN_FAILED = "Clipboard+ couldn’t open its window. Reinstall it if this keeps happening."
+
+
+def open_app_window(page: str = "") -> bool:
+    """Start the window; a running window is asked to show itself instead.
+
+    False (and logged) when the app binary couldn't be started, so a menu click
+    is never silently ignored."""
+    try:
+        subprocess.Popen(
+            desktop.relaunch("app", *([page] if page else [])),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        log.exception("could not open the app window")
+        telemetry.capture(exc, stage="window_launch")
+        return False
+    return True
 
 
 def replace_stale_owner(paths: d.Paths, wait: float = TAKEOVER_SECONDS) -> int | None:

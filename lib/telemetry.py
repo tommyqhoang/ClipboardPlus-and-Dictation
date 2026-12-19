@@ -159,23 +159,38 @@ def _read_preferences() -> dict[str, Any]:
     return found if isinstance(found, dict) else {}
 
 
+# The choice made in this process when saving it failed: it still applies here.
+_unsaved_choice: bool | None = None
+
+
 def has_consent() -> bool:
     """Whether the user explicitly agreed to share reports and statistics (default: no)."""
+    if _unsaved_choice is not None:
+        return _unsaved_choice
     return _read_preferences().get(PREFERENCE) is True
 
 
-def set_consent(agreed: bool) -> None:
+def set_consent(agreed: bool) -> bool:
     """Record the user's choice in the preferences (the same value the Settings switch
     stores). Withdrawing it also discards the installation id, so a later opt-in starts
-    from a new, unrelated one."""
+    from a new, unrelated one.
+
+    False when the choice couldn't be saved. It is still honoured by this process, so
+    turning sharing off stops this process sending even then; the caller should say
+    the preference wasn't saved."""
+    global _unsaved_choice
     values = _read_preferences()
     values[PREFERENCE] = bool(agreed)
     try:
         desktop.write_private(_config_dir() / "menubar.json", json.dumps(values, indent=2))
+        saved = True
+        _unsaved_choice = None
     except OSError:
-        pass
+        saved = False
+        _unsaved_choice = bool(agreed)
     if not agreed:
         _forget_client_id()
+    return saved
 
 
 def _forget_client_id() -> None:

@@ -45,6 +45,7 @@ runtime = Paths().runtime
 if runtime.is_dir():
     (runtime / "menubar-quit").write_text("quit")
     (runtime / "clip-quit").write_text("quit")
+    (runtime / "engine-stop").write_text("quit")  # Frees engine.exe so its files can be removed.
 library = Path(sys.argv[1])
 prefix = desktop.install_prefix(library / "app.py")
 gui = prefix / "share/whisper-dictation/venv/Scripts/pythonw.exe"

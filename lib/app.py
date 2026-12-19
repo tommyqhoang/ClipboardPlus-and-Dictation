@@ -1038,21 +1038,17 @@ class App:
             "improve the app. Reports never include clipboard contents, transcripts, audio "
             "or account keys.",
         )
-        prefs = hotkeys.Preferences(self.service.paths)
-        # telemetry's opt-in consent API when this build has it; the saved preference otherwise.
-        consented = getattr(telemetry, "has_consent", None)
-        self.share_usage = tk.BooleanVar(
-            master=self.root, value=bool(consented()) if consented else prefs.share_usage()
-        )
+        self.share_usage = tk.BooleanVar(master=self.root, value=telemetry.has_consent())
 
         def save() -> None:
             agree = self.share_usage.get()
-            record = getattr(telemetry, "set_consent", None)
-            if record is not None:
-                record(agree)
+            if telemetry.set_consent(agree):
+                self.saved("Privacy preference saved." if agree else "Sharing is off.")
             else:
-                prefs.save(share_usage=agree)
-            self.saved("Privacy preference saved." if agree else "Sharing is off.")
+                self.saved(
+                    "Couldn’t save this preference; it applies until Clipboard+ restarts. "
+                    "Check that your settings folder is writable."
+                )
 
         ttk.Checkbutton(
             card,
@@ -1136,7 +1132,11 @@ class App:
             except Exception as exc:  # noqa: BLE001 - show_update must always run.
                 # An unreadable/unwritable update state file (OSError) or any other
                 # failure would otherwise skip show_update and strand "Checking…".
-                return updates.UpdateError(f"Couldn’t check for updates: {exc}")
+                log.warning("update check failed: %s", exc)
+                return updates.UpdateError(
+                    "Couldn’t check for updates. Check that your settings folder is "
+                    "writable, then try again."
+                )
 
         self.submit(
             check,
@@ -2789,6 +2789,10 @@ class App:
         if self.root.winfo_viewable():
             self.save_size()
         self.page = "closed"
+        if self.mic_test is not None:
+            # Closing during "Test microphone" must also release the microphone.
+            test, self.mic_test = self.mic_test, None
+            test.stop()
         for panel in self.shortcut_panels:
             panel.cancel()
         self.end_capture()

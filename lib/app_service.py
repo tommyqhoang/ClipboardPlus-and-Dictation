@@ -104,9 +104,13 @@ class MicrophoneTest:
                     self.process.wait(timeout=2)
                 except subprocess.TimeoutExpired:
                     log.warning("the microphone test process did not exit")
-        if self.process.stdout is not None:
+        # stdin is a pipe for the ffmpeg backends (macOS/Windows); close both so a
+        # long-running window doesn't leak a descriptor per test.
+        for stream in (self.process.stdout, self.process.stdin):
+            if stream is None:
+                continue
             try:
-                self.process.stdout.close()
+                stream.close()
             except OSError as exc:
                 log.debug("microphone test stream close failed: %s", exc)
 
@@ -356,8 +360,16 @@ class Service:
                 desktop.copy_image(config.values, path)
             else:
                 d.copy_text(config, self.paths, item.text)
+        except FileNotFoundError as exc:
+            # The clipboard tool itself is missing (xclip / wl-copy on Linux).
+            log.warning("copy failed, tool missing: %s", exc)
+            raise d.DictationError(
+                "Couldn’t copy: this computer is missing its clipboard tool. "
+                "Re-run the installer to add it."
+            ) from exc
         except OSError as exc:
-            raise d.DictationError(str(exc)) from exc
+            log.warning("copy failed: %s", exc)
+            raise d.DictationError("Couldn’t copy that item. Try again.") from exc
 
     def open_clipboard_website(self) -> None:
         """The user's history once linked; otherwise the Clipboard+ site."""

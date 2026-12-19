@@ -340,6 +340,13 @@ class TrayTests(unittest.TestCase):
             tray.open_app_window("--clipboard")
         self.assertEqual(self.popen.call_args.args[0], ["/opt/Clipboard+/app"])
 
+    def test_a_window_that_cannot_start_is_reported_not_ignored(self):
+        self.popen.side_effect = OSError("missing binary")
+        with patch.object(self.tray, "notify") as notify:
+            self.tray.open_window("--clipboard")
+        notify.assert_called_once_with(tray.OPEN_FAILED)
+        self.popen.side_effect = None
+
     def test_presets_and_taken_shortcuts(self):
         preset = hotkeys.PRESETS[1]
         self.item(preset.label()).action()

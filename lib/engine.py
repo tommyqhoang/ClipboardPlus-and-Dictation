@@ -209,6 +209,29 @@ def touch(paths: d.Paths) -> None:
         log.debug("could not note engine activity: %s", exc)
 
 
+def stop_file(paths: d.Paths) -> Path:
+    return paths.runtime / "engine-stop"
+
+
+def request_stop(paths: d.Paths) -> None:
+    """Ask a running engine to exit now (the app is quitting), not after the idle limit.
+
+    The supervisor is a detached process, so it is asked through a file it polls; a
+    request older than the supervisor's own start is ignored."""
+    try:
+        d.private_dir(paths.runtime)
+        d.atomic(stop_file(paths), repr(time.time()))
+    except OSError as exc:
+        log.debug("could not ask the engine to stop: %s", exc)
+
+
+def _stop_requested(paths: d.Paths, since: float) -> bool:
+    try:
+        return stop_file(paths).stat().st_mtime >= since
+    except OSError:
+        return False
+
+
 # -- client ------------------------------------------------------------
 
 
@@ -338,6 +361,7 @@ def supervise(paths: d.Paths, command: list[str]) -> int:
 
     port = int(command[command.index("--port") + 1])
     info_file(paths).unlink(missing_ok=True)
+    began = time.time()
     server = subprocess.Popen(
         command,
         stdin=subprocess.DEVNULL,
@@ -357,6 +381,8 @@ def supervise(paths: d.Paths, command: list[str]) -> int:
         while time.monotonic() < deadline:
             if server.poll() is not None:
                 return server.returncode  # Bad model or flags; dictation falls back.
+            if interrupted or _stop_requested(paths, began):
+                return 0  # The app quit while the model was loading.
             if _healthy(port):
                 write_info(paths, port, _option(command, "-m"), _option(command, "--vad-model"))
                 touch(paths)
@@ -367,13 +393,15 @@ def supervise(paths: d.Paths, command: list[str]) -> int:
             server.wait(timeout=10)
             return 1
         while server.poll() is None and not interrupted:
-            time.sleep(5.0)
+            time.sleep(1.0)  # Short, so a quit frees the model promptly.
             try:
                 idle = time.time() - used_file(paths).stat().st_mtime
             except OSError:  # Nobody has touched the marker: treat as long idle.
                 idle = float("inf")
             if idle > IDLE_SECONDS or _model_changed(paths, command):
                 break
+            if _stop_requested(paths, began):
+                break  # The app quit: free the model's memory now.
         return server.returncode if server.poll() is not None else 0
     finally:
         info_file(paths).unlink(missing_ok=True)

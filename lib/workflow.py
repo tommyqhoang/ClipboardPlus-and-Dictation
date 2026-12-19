@@ -51,3 +51,19 @@ def watch(paths: d.Paths) -> None:
     if paths.text.exists():
         print("Last saved transcript:\n" + display_text(paths.text.read_text(encoding="utf-8")))
         print("--copy-last copies it. --concise makes an optional shorter draft.")
+
+
+def release_engine(paths: d.Paths) -> bool:
+    """On quit, stop the speech engine now instead of after its 30-minute idle limit.
+
+    A dictation in progress keeps running after the app quits and still needs the
+    engine, so it is left alone then. True when a stop was requested."""
+    try:
+        if d.busy(paths):
+            return False
+    except (d.DictationError, OSError):
+        return False  # Unsure: leave it; the idle limit still applies.
+    import engine  # Imported late: the engine module is only needed here.
+
+    engine.request_stop(paths)
+    return True

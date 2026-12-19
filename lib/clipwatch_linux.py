@@ -41,6 +41,21 @@ _TRANSFER_TIMEOUT = 10.0  # A whole transfer, however large.
 STARTUP_GRACE_SECONDS = 0.5
 
 
+def _end(process: subprocess.Popen[Any]) -> None:
+    """Stop a helper process for good: ask, then force it if it ignores the request."""
+    try:
+        process.terminate()
+        process.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        try:
+            process.kill()
+            process.wait(timeout=2)
+        except (subprocess.TimeoutExpired, OSError):
+            pass  # Nothing more can be done; the watcher still shuts down.
+    except OSError:
+        pass  # Already gone.
+
+
 @dataclass(frozen=True)
 class Choice:
     concealed: bool
@@ -428,11 +443,7 @@ class WlPasteSource:
         return Clip()
 
     def close(self) -> None:
-        self._process.terminate()
-        try:
-            self._process.wait(timeout=2)
-        except (subprocess.TimeoutExpired, OSError):
-            pass
+        _end(self._process)
         stdout = self._process.stdout
         if stdout is not None:
             stdout.close()
@@ -484,11 +495,7 @@ def wl_paste_can_watch(
             return False
         time.sleep(0.02)
     supported = process.poll() is None
-    process.terminate()
-    try:
-        process.wait(timeout=2)
-    except (subprocess.TimeoutExpired, OSError):
-        pass
+    _end(process)
     return supported
 
 

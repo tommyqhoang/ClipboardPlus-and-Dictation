@@ -69,6 +69,17 @@ class TelemetryTests(unittest.TestCase):
             self.assertFalse(telemetry.allowed())
             self.assertFalse((self.root / "telemetry-id").exists())
 
+    def test_an_unsaved_opt_out_still_stops_this_process_sending(self) -> None:
+        telemetry.set_consent(True)
+        with patch.object(telemetry.desktop, "write_private", side_effect=OSError("read-only")):
+            self.assertFalse(telemetry.set_consent(False))
+        with self.enabled():
+            self.assertFalse(telemetry.has_consent())
+            self.assertFalse(telemetry.allowed())
+        self.assertTrue(telemetry.set_consent(True))  # A later save clears the override.
+        with self.enabled():
+            self.assertTrue(telemetry.has_consent())
+
     def test_set_consent_keeps_other_preferences(self) -> None:
         (self.root / "menubar.json").write_text('{"open_at_login": false}', encoding="utf-8")
         telemetry.set_consent(True)

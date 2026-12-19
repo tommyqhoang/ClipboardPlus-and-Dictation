@@ -13,6 +13,7 @@ for runtime in "$quit_dir"/dictation-"$(id -u)" /tmp/dictation-"$(id -u)"; do
   if [ -d "$runtime" ]; then
     printf quit >"$runtime/menubar-quit" 2>/dev/null
     printf quit >"$runtime/clip-quit" 2>/dev/null
+    printf quit >"$runtime/engine-stop" 2>/dev/null
   fi
 done
 sleep 1

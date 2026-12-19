@@ -69,6 +69,7 @@ runtime = Paths().runtime
 if runtime.is_dir():
     (runtime / "menubar-quit").write_text("quit")  # Closes the tray app.
     (runtime / "clip-quit").write_text("quit")  # And the clipboard service (history is kept).
+    (runtime / "engine-stop").write_text("quit")  # And the speech engine, if it is loaded.
 library = Path(sys.argv[1])
 prefix = desktop.install_prefix(library / "app.py")
 python = prefix / "share/whisper-dictation/venv/bin/python"
