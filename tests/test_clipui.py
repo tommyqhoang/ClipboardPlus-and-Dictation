@@ -360,7 +360,10 @@ class PageTests(PageCase):
 
         with patch.object(self.page.store, "stamp", side_effect=track):
             self.page.set_query("word")
-            self.wait_for_search()
+            # Observe only this worker. Pumping Tk here also runs the independent
+            # periodic refresh, which checks the stamp after the search finishes.
+            self.page._search_future.result(timeout=5)
+        self.wait_for_search()
         self.assertTrue(threads)
         self.assertNotIn(threading.get_ident(), threads)
 
