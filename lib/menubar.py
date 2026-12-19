@@ -413,7 +413,9 @@ class Controller(NSObject):  # type: ignore[misc]
         self.item.button().setImage_(self.idle_image)
         if self.idle_image is None:
             self.item.button().setTitle_("C+")
-        self.item.button().setToolTip_(hotkeys.APP_NAME)
+        # No tooltip: macOS can strand a status item's tooltip on screen when the button
+        # is redrawn (every recording second) or replaced by restore_status_item().
+        self.item.button().setToolTip_(None)
         self.item.button().setAccessibilityLabel_(hotkeys.APP_NAME)
         self.item.button().setTarget_(self)
         self.item.button().setAction_("statusClicked:")
