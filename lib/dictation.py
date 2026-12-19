@@ -1049,9 +1049,17 @@ def worker(config: Config, paths: Paths, fd: int, token: str) -> None:
 
 
 def request_stop(paths: Paths, action: str) -> bool:
-    """Ask the running recording to stop or cancel; False when none is recording."""
+    """Ask the running recording to stop or cancel; False when none is recording.
+
+    A press while the session is still "starting" (microphone checks, device
+    fallback) counts too: the session matches the request by token and acts on
+    it as soon as recording begins, instead of the press being lost."""
     current = read_json(paths.state)
-    if action in ("toggle", "cancel") and current.get("phase") == "recording":
+    if (
+        action in ("toggle", "cancel")
+        and current.get("phase") in ("recording", "starting")
+        and current.get("token")
+    ):
         atomic(
             paths.control,
             json.dumps(

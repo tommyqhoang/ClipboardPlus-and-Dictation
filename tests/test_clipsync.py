@@ -726,3 +726,24 @@ class ReportTests(SyncCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClockSkewTests(SyncCase):
+    """The account filters `since` by its own clock; this computer's clock must not matter."""
+
+    def test_a_fast_local_clock_does_not_skip_items_added_elsewhere(self):
+        self.cloud.add("first", ts=START - MINUTE, updated=START)
+        self.engine.run_once()
+        self.assertIn("first", self.texts())
+        # This computer's clock jumps an hour ahead; the account's does not.
+        self.now = START + 60 * MINUTE
+        self.cloud.add("from the web", ts=START + MINUTE, updated=START + 2 * MINUTE)
+        self.engine.run_once()
+        self.assertIn("from the web", self.texts())
+
+    def test_the_cursor_follows_the_newest_server_time_and_never_moves_back(self):
+        self.cloud.add("a", ts=START, updated=START + 5 * MINUTE)
+        self.engine.run_once()
+        self.assertEqual(float(self.store.meta_get(clipsync.CURSOR)), START + 5 * MINUTE)
+        self.engine.run_once()  # Nothing new: the cursor stays.
+        self.assertEqual(float(self.store.meta_get(clipsync.CURSOR)), START + 5 * MINUTE)

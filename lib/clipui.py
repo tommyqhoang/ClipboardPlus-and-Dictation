@@ -1543,6 +1543,11 @@ class AccountCard:
                 work()
             except d.DictationError as exc:
                 return str(exc)
+            except (OSError, sqlite3.Error, clipstore.StoreError) as exc:
+                # The local history or settings folder failed (e.g. while
+                # disconnecting). Without this, done() never runs and the card
+                # keeps showing the old state with no error.
+                return f"Couldn’t update the clipboard history on this computer: {exc}"
             return ""
 
         def done(problem: str) -> None:

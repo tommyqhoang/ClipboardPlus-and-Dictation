@@ -940,3 +940,21 @@ class WhisperBinDefaultTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RequestStopTests(unittest.TestCase):
+    def test_a_press_while_starting_is_kept_for_the_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = Mock(state=Path(tmp) / "state.json", control=Path(tmp) / "control.json")
+            paths.state.write_text(json.dumps({"phase": "starting", "token": "t1"}))
+            self.assertTrue(d.request_stop(paths, "toggle"))
+            self.assertEqual(
+                json.loads(paths.control.read_text()), {"token": "t1", "action": "stop"}
+            )
+
+    def test_nothing_to_stop_when_idle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = Mock(state=Path(tmp) / "state.json", control=Path(tmp) / "control.json")
+            paths.state.write_text(json.dumps({"phase": "idle"}))
+            self.assertFalse(d.request_stop(paths, "toggle"))
+            self.assertFalse(paths.control.exists())

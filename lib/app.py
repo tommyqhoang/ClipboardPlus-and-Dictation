@@ -85,6 +85,16 @@ CONTENT_MAX = 960
 TAB_PAGES = ("home", "clipboard", "settings")
 
 
+def installed_update_message(state: dict[str, Any]) -> str:
+    """What the finished updater asks of the user. Packaged macOS/Windows builds only
+    download and open the installer, so its own message (drag to Applications, finish
+    the installer) is shown rather than a flat "installed"."""
+    message = state.get("message")
+    if isinstance(message, str) and message.strip():
+        return message.strip()
+    return "Update installed. Restart Clipboard+ to use it."
+
+
 class App:
     def __init__(self, root: tk.Tk, service: Service, page: str = "") -> None:
         self.init_state(root, service)
@@ -1102,11 +1112,19 @@ class App:
             )
         if update_state.get("status") == "failed":
             self.update_status.set(str(update_state.get("error") or "The update did not complete."))
-        elif update_state.get("status") == "installed":
-            self.update_status.set("Update installed. Restart Clipboard+ to use it.")
+        elif update_state.get("status") == "installed" and updates.newer(
+            str(update_state.get("applied") or "0"), desktop.APP_VERSION
+        ):
+            # Only until the new version is the one running.
+            self.update_status.set(installed_update_message(update_state))
 
     def check_update(self) -> None:
         """Look for a newer version now (the once-a-day limit does not apply)."""
+        if self.pending is not None:
+            # submit() runs one task at a time and would drop this one silently,
+            # leaving the button disabled on "Checking…".
+            self.update_status.set("Finish the current task, then check again.")
+            return
         self.update_button.state(["disabled"])
         self.update_status.set("Checking…")
 
@@ -1115,6 +1133,10 @@ class App:
                 return updates.check(self.service.paths, force=True)
             except updates.UpdateError as exc:
                 return exc
+            except Exception as exc:  # noqa: BLE001 - show_update must always run.
+                # An unreadable/unwritable update state file (OSError) or any other
+                # failure would otherwise skip show_update and strand "Checking…".
+                return updates.UpdateError(f"Couldn’t check for updates: {exc}")
 
         self.submit(
             check,
@@ -1168,7 +1190,7 @@ class App:
             self.update_button.state(["!disabled"])
             self.update_target = ""
         elif state.get("status") == "installed":
-            self.update_status.set("Update installed. Restart Clipboard+ to use it.")
+            self.update_status.set(installed_update_message(state))
             self.update_target = ""
 
     def save_clipboard_options(self, keep_items: int, keep_days: int, images: bool) -> bool:

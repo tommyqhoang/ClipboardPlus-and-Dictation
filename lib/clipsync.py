@@ -101,6 +101,7 @@ class Engine:
 
     def run_once(self) -> Report:
         report = Report()
+        self._newest_pulled: float | None = None
         if self.state == "auth":
             return report  # Stopped until the user reconnects (a new engine).
         started = self._clock()
@@ -119,8 +120,30 @@ class Engine:
             report.errors.append(str(exc))
             return report
         self._failures, self._delay, self.state = 0, None, "ok"
-        self._store.meta_set(CURSOR, repr(started))
+        self._advance_cursor(started)
         return report
+
+    def _advance_cursor(self, started: float) -> None:
+        """Move the pull cursor using the server's clock where possible.
+
+        The server filters `since` by its own clock, so a cursor from this computer's
+        clock skips items for good once the clock runs more than OVERLAP_SECONDS fast.
+        The newest server `updatedAt` seen is a safe cursor (deletions are fetched
+        with the same `since`). With nothing new pulled the cursor stays put; only the
+        very first round falls back to the local clock, as before."""
+        newest = self._newest_pulled
+        previous = self._store.meta_get(CURSOR)
+        try:
+            current = float(previous) if previous else None
+        except ValueError:
+            current = None
+        if newest is not None:
+            moved = newest if current is None else max(current, newest)
+        elif current is None:
+            moved = started
+        else:
+            return
+        self._store.meta_set(CURSOR, repr(moved))
 
     # -- one round ---------------------------------------------------------
     def _round(self, report: Report) -> None:
@@ -199,6 +222,7 @@ class Engine:
         except ValueError:
             since = None  # A damaged cursor means a full pull, not a sync loop that never recovers.
         pulled = self._cloud.pull(since)
+        self._newest_pulled = max((item.updated_at for item in pulled.items), default=None)
         self._cleared = self._cleared_at()
         try:
             pruned = float(self._store.meta_get(PRUNED) or 0.0)

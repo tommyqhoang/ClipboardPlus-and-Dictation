@@ -1000,6 +1000,7 @@ class Controller(NSObject):  # type: ignore[misc]
             self.popover.close()
             return
         self.search_field.setStringValue_("")
+        self.cancel_toast_timer()
         self.toast_label.setHidden_(True)
         self.refresh_popover_layout()
         self.popover.showRelativeToRect_ofView_preferredEdge_(
@@ -1130,11 +1131,21 @@ class Controller(NSObject):  # type: ignore[misc]
         """Show "Copied" over the list briefly, then close (Maccy-style confirmation)."""
         self.toast_label.setStringValue_("Copied")
         self.toast_label.setHidden_(False)
-        NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+        self.cancel_toast_timer()
+        self.toast_timer = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
             TOAST_SECONDS, self, "closeAfterToast:", None, False
         )
 
+    @objc.python_method
+    def cancel_toast_timer(self) -> None:
+        """Drop a pending "Copied" close, so it can't shut a popover reopened since."""
+        timer = getattr(self, "toast_timer", None)
+        if timer is not None:
+            timer.invalidate()
+        self.toast_timer = None
+
     def closeAfterToast_(self, _timer: Any) -> None:
+        self.toast_timer = None
         self.toast_label.setHidden_(True)
         self.popover.close()
 
