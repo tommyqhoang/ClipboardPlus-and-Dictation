@@ -53,7 +53,7 @@ for entry in ENTRIES:
                 *(PYOBJC_HIDDEN_IMPORTS if entry in ("menubar", "overlay") else []),
             ],
             hookspath=HOOKS,
-            runtime_hooks=[],
+            runtime_hooks=[str(ROOT / "packaging" / "hooks" / "macos_certificates.py")],
             excludes=[],
             cipher=block_cipher,
         )

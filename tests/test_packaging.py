@@ -6,12 +6,14 @@ import hashlib
 import os
 import plistlib
 import re
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging"))
 import checksum
@@ -33,6 +35,26 @@ class MacBundleSigningTests(unittest.TestCase):
     """The DMG must not ship unsigned: Apple Silicon shows a quarantined
     unsigned app as "damaged and can't be opened" with no bypass on macOS
     15+, and dylibbundler invalidates Homebrew ffmpeg's signatures."""
+
+    def test_frozen_macos_uses_system_certificates_and_respects_overrides(self):
+        hook = REPO_ROOT / "packaging" / "hooks" / "macos_certificates.py"
+        spec = read("packaging", "macos", "clipboardplus.spec")
+        self.assertIn(
+            'runtime_hooks=[str(ROOT / "packaging" / "hooks" / "macos_certificates.py")]', spec
+        )
+        for exists, custom, expected in (
+            (True, {}, "/etc/ssl/cert.pem"),
+            (False, {}, None),
+            (True, {"SSL_CERT_FILE": "/custom.pem"}, "/custom.pem"),
+            (True, {"SSL_CERT_DIR": "/custom"}, None),
+        ):
+            with (
+                self.subTest(exists=exists, custom=custom),
+                patch.dict(os.environ, custom, clear=True),
+                patch("os.path.isfile", return_value=exists),
+            ):
+                runpy.run_path(str(hook))
+                self.assertEqual(os.environ.get("SSL_CERT_FILE"), expected)
 
     def test_bundle_metadata_uses_the_clipboard_brand(self):
         info = plistlib.loads((REPO_ROOT / "packaging/macos/Info.plist").read_bytes())

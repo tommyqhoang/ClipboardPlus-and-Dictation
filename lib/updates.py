@@ -19,6 +19,7 @@ import os
 import platform as host
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
@@ -114,10 +115,19 @@ def release(fetch: Callable[[str], dict[str, Any]] = _github) -> dict[str, str] 
         exc.close()
         if exc.code == 404:
             return None
-        raise UpdateError("Couldn’t check for updates. Try again when you’re online.") from exc
+        if exc.code == 429 or (exc.code == 403 and exc.headers.get("X-RateLimit-Remaining") == "0"):
+            raise UpdateError("GitHub has paused update checks. Try again in an hour.") from exc
+        raise UpdateError(f"GitHub returned an error ({exc.code}). Try again later.") from exc
     except UpdateError:
         raise
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+        if isinstance(reason, ssl.SSLCertVerificationError):
+            raise UpdateError(
+                "Couldn’t verify GitHub’s certificate. Check your computer’s date and network settings."
+            ) from exc
+        if isinstance(exc, (ValueError, http.client.HTTPException)):
+            raise UpdateError("GitHub’s update response was incomplete. Try again later.") from exc
         raise UpdateError("Couldn’t check for updates. Try again when you’re online.") from exc
     if not isinstance(info, dict):
         raise UpdateError("The update service returned an unexpected response.")

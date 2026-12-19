@@ -5,6 +5,11 @@ history; versions follow the `v*` release tags.
 
 ## [Unreleased]
 
+### Fixed
+- The Mac app now uses the system certificate file for secure update checks
+  when no custom certificate settings are present. Certificate errors and
+  GitHub rate limits now have their own messages.
+
 ## [1.7.3] - 2026-12-18
 
 ### Fixed

@@ -7,6 +7,7 @@ import io
 import json
 import os
 import shutil
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -165,6 +166,25 @@ class UpdateTests(unittest.TestCase):
             )
         self.assertEqual(updates.read_state(self.paths), before)
         self.assertTrue(updates.due(self.paths))
+
+    def test_certificate_rate_limit_and_server_errors_are_not_reported_as_offline(self):
+        for error, message in (
+            (urllib.error.URLError(ssl.SSLCertVerificationError("untrusted")), "certificate"),
+            (ssl.SSLCertVerificationError("untrusted"), "certificate"),
+            (urllib.error.HTTPError("url", 429, "slow down", {}, None), "paused"),
+            (
+                urllib.error.HTTPError("url", 403, "limit", {"X-RateLimit-Remaining": "0"}, None),
+                "paused",
+            ),
+            (urllib.error.HTTPError("url", 503, "busy", {}, None), "503"),
+            (ValueError("bad response"), "response"),
+        ):
+            with (
+                self.subTest(message=message),
+                self.assertRaisesRegex(updates.UpdateError, message),
+            ):
+                updates.check(self.paths, force=True, fetch=Mock(side_effect=error))
+            self.assertTrue(updates.due(self.paths))
 
     def test_no_published_release_is_distinct_from_a_failed_check(self):
         def no_release(url: str) -> dict[str, Any]:
