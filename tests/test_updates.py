@@ -797,3 +797,29 @@ class FrozenUpdateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DownloadFailureTest(unittest.TestCase):
+    def test_dropped_connection_mid_download_is_an_update_error(self) -> None:
+        import http.client
+
+        class Dropping(io.BytesIO):
+            def read(self, size: int | None = -1) -> bytes:
+                raise http.client.IncompleteRead(b"partial", 100)
+
+        opener = Mock()
+        opener.open.return_value.__enter__ = lambda _self: Dropping()
+        opener.open.return_value.__exit__ = lambda *_args: False
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(urllib.request, "build_opener", return_value=opener),
+            self.assertRaises(updates.UpdateError),
+        ):
+            updates._download("https://example.invalid/update.tar.gz", Path(tmp) / "u")
+
+
+class RecheckTest(unittest.TestCase):
+    def test_first_check_is_due_then_waits_for_the_interval(self) -> None:
+        self.assertTrue(updates.update_check_due(None, 5.0))
+        self.assertFalse(updates.update_check_due(100.0, 100.0 + updates.RECHECK_SECONDS - 1))
+        self.assertTrue(updates.update_check_due(100.0, 100.0 + updates.RECHECK_SECONDS))

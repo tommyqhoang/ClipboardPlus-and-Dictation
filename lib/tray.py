@@ -183,7 +183,9 @@ class Tray:
         self.phase = "idle"
         self.state: tuple[str, int] = ("", 0)
         self.update: dict[str, str] | None = None  # A newer release to offer.
-        self.update_checked = False
+        # When the last update check started; it repeats every few hours so an
+        # app left running for days still offers new releases.
+        self.update_checked_at: float | None = None
         self.update_checking = False
         self.update_done = False
         self.update_manual = False
@@ -470,9 +472,11 @@ class Tray:
 
     def start_update_check(self, force: bool = False) -> None:
         """Look for a newer release off the tray's thread; clicks always check."""
-        if self.update_checking or (self.update_checked and not force):
+        if self.update_checking or not (
+            force or updates.update_check_due(self.update_checked_at, time.monotonic())
+        ):
             return
-        self.update_checked = True
+        self.update_checked_at = time.monotonic()
         self.update_checking = True
         self.update_done = False
         self.update_manual = force

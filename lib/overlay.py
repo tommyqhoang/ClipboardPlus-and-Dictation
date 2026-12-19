@@ -422,6 +422,15 @@ class Overlay:
     def tick(self) -> None:
         if self.closed:
             return
+        try:
+            self._frame()
+        except Exception:  # noqa: BLE001 - an always-on-top pill must never outlive its loop.
+            # The lifetime limit is checked inside this loop, so a frame that throws
+            # would leave the borderless pill stranded on screen. Close it instead.
+            log.exception("pill frame failed; closing the pill")
+            self.close()
+
+    def _frame(self) -> None:
         if self._next is not None:
             self.root.after_cancel(self._next)  # Never two animation loops at once.
         now = self._clock()

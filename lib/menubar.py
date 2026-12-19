@@ -367,7 +367,9 @@ class Controller(NSObject):  # type: ignore[misc]
         self.dictation_only = False
         self.hovered_row = -1  # The row under the mouse, independent of self.selected.
         self.update: dict[str, str] | None = None  # A newer release to offer.
-        self.update_checked = False
+        # When the last update check started; it repeats every few hours so an
+        # app left running for days still offers new releases.
+        self.update_checked_at: float | None = None
         self.update_checking = False
         self.update_done = False
         return self
@@ -827,9 +829,11 @@ class Controller(NSObject):  # type: ignore[misc]
     def start_update_check(self) -> None:
         """Look for a newer release off the main thread; updates.check() throttles
         itself to once a day, so calling this on every tick is cheap."""
-        if self.update_checking or self.update_checked:
+        if self.update_checking or not updates.update_check_due(
+            self.update_checked_at, time.monotonic()
+        ):
             return
-        self.update_checked = True
+        self.update_checked_at = time.monotonic()
         self.update_checking = True
         self.update_result: dict[str, str] | None = None
 

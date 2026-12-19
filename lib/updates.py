@@ -13,6 +13,7 @@ import argparse
 import contextlib
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import platform as host
@@ -207,6 +208,16 @@ def check(
     return None
 
 
+# How often a long-running menu bar or tray app looks again; check() itself
+# also throttles network lookups to once a day.
+RECHECK_SECONDS = 6 * 60 * 60
+
+
+def update_check_due(last_started: float | None, now: float) -> bool:
+    """Whether a background update check should start (monotonic seconds)."""
+    return last_started is None or now - last_started >= RECHECK_SECONDS
+
+
 # -- applying -----------------------------------------------------------
 
 
@@ -229,7 +240,15 @@ def _download(url: str, destination: Path, limit: int | None = None) -> None:
                 if written > limit:
                     raise UpdateError("The update download was larger than expected.")
                 output.write(block)
-    except urllib.error.URLError as exc:
+    # A connection dropped mid-download raises http.client.IncompleteRead (not an
+    # OSError); left uncaught it killed the updater with the state stuck on
+    # "installing". Disk errors writing the file stay OSErrors for the caller.
+    except (
+        urllib.error.URLError,
+        http.client.HTTPException,
+        TimeoutError,
+        ConnectionError,
+    ) as exc:
         raise UpdateError("The update could not be downloaded. Check your connection.") from exc
 
 
@@ -241,7 +260,7 @@ def _fetch_text(url: str) -> str:
     try:
         with urllib.request.build_opener(HTTPSRedirect()).open(request, timeout=TIMEOUT) as reply:
             data: bytes = reply.read(1024 * 1024 + 1)
-    except (urllib.error.URLError, OSError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
         raise UpdateError("The update's checksum could not be downloaded.") from exc
     if len(data) > 1024 * 1024:
         raise UpdateError("The update's checksum file was too large.")
@@ -661,6 +680,19 @@ def apply_update(
                         if timed_out
                         else "The update did not complete. Try again, or re-run the installer."
                     ),
+                },
+            )
+        raise UpdateError(f"The update did not complete: {exc}") from exc
+    except Exception as exc:
+        # Anything unexpected must still clear "installing", or Settings waits
+        # on this update forever with its button disabled.
+        with contextlib.suppress(OSError):
+            write_state(
+                paths,
+                {
+                    **read_state(paths),
+                    "status": "failed",
+                    "error": "The update did not complete. Try again, or re-run the installer.",
                 },
             )
         raise UpdateError(f"The update did not complete: {exc}") from exc
