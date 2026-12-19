@@ -212,7 +212,9 @@ def request(config: d.Config, original: str) -> str:
         ) from exc
 
 
-def run(config: d.Config, paths: d.Paths, action: str) -> None:
+def run(
+    config: d.Config, paths: d.Paths, action: str, *, expected_draft: str | None = None
+) -> None:
     # Serialize with recording and transcription. A draft cannot race a new
     # transcript, and clipboard acceptance cannot apply to an obsolete source.
     command_fd = lock(paths.runtime / "command.lock")
@@ -243,6 +245,10 @@ def run(config: d.Config, paths: d.Paths, action: str) -> None:
                 "No concise draft for the current transcript. Run --concise first."
             )
         if action == "copy":
+            if expected_draft is not None and expected_draft != draft["text"]:
+                raise d.DictationError(
+                    "The draft has changed. Review the latest draft before copying."
+                )
             d.copy_text(config, paths, text=draft["text"])
             print("Concise draft copied. --copy-last restores the original to your clipboard.")
         else:

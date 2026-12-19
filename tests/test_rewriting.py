@@ -209,6 +209,16 @@ class RunTests(RewritingCase):
             self.run_action("copy")
         self.assertEqual(copy.call_args.kwargs["text"], "Short.")
 
+    def test_an_open_preview_cannot_accept_a_replacement_draft(self):
+        d.atomic(self.paths.text, "same transcript")
+        self.run_action("concise")
+        with patch.object(d, "copy_text") as copy:
+            with self.assertRaisesRegex(d.DictationError, "draft has changed"):
+                rewriting.run(self.config(), self.paths, "copy", expected_draft="Older wording")
+            copy.assert_not_called()
+            rewriting.run(self.config(), self.paths, "copy", expected_draft="Short.")
+            self.assertEqual(copy.call_args.kwargs["text"], "Short.")
+
     def test_a_draft_for_an_older_transcript_is_refused(self):
         d.atomic(self.paths.text, "first")
         self.run_action("concise")

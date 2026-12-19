@@ -2464,7 +2464,7 @@ class App:
                 self.root,
                 "Concise draft — review before copying",
                 str(text),
-                lambda: self.action("copy-concise"),
+                lambda done: self.copy_draft(str(text), done),
             )
 
         self.submit(
@@ -2472,6 +2472,21 @@ class App:
             show_draft,
             "Making a concise draft… Your original transcript is kept.",
         )
+
+    def copy_draft(self, text: str, done: Callable[[str], None]) -> None:
+        """Keep the preview responsive and report the result in that window."""
+
+        def work() -> str:
+            try:
+                self.service.action("copy-concise", expected_draft=text)
+            except d.DictationError as exc:
+                return str(exc)
+            except Exception as exc:
+                telemetry.capture(exc, level="warning", page="home")
+                return "Couldn’t copy the draft. Try again."
+            return ""
+
+        self.background(work, done)
 
     def copy_text(self, text: str) -> None:
         self.root.clipboard_clear()

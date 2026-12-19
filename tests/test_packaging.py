@@ -61,7 +61,9 @@ class MacBundleSigningTests(unittest.TestCase):
         # with "Failed to load Python shared library" and no on-screen error.
         self.assertIn('ln -s Resources/_internal "$APP/Contents/Frameworks"', script)
         # Only executables may remain in Contents/MacOS; data files there fail codesign.
-        self.assertIn("grep -q 'Mach-O'", script)
+        # Drain file's output so pipefail cannot reject a binary when grep exits early.
+        self.assertEqual(script.count("| grep 'Mach-O' >/dev/null"), 2)
+        self.assertNotIn("| grep -q 'Mach-O'", script)
         bundle_sign_pos = script.index('sign "$APP"')
         main_sign_pos = script.index('sign "$APP/Contents/MacOS/menubar"')
         loop_end_pos = script.index("done < <(find", script.index("while IFS= read"))

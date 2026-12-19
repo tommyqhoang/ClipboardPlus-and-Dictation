@@ -5,6 +5,23 @@ history; versions follow the `v*` release tags.
 
 ## [Unreleased]
 
+## [1.7.3] - 2026-12-18
+
+### Fixed
+- Copy confirmations now wait for a successful clipboard write. An older preview
+  can no longer copy a replacement dictation draft.
+- The preview keeps Copy, Close and error messages visible in small windows.
+- Changing a search or filter cancels a pending copy. A failed search no longer
+  lets keyboard shortcuts copy or delete an old result.
+- Fixed microphone support in the macOS disk image and improved recovery from
+  interrupted dictation, clipboard sync and app updates.
+
+### Changed
+- Clipboard search now shows the number of matches and a Clear search button
+  that keeps the current filter.
+- Loading more items runs in the background. Arrow keys repaint only the rows
+  whose selection changed.
+
 ## [1.7.2] - 2026-10-22
 
 ### Fixed

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -145,6 +146,14 @@ class PageCase(ServiceCase):
             self.window.poll()
             time.sleep(0.01)
         self.assertFalse(self.page._searching, "clipboard search did not finish")
+
+    def wait_for_rows(self):
+        deadline = time.monotonic() + 5
+        while self.page._drawing is not None and time.monotonic() < deadline:
+            self.root.update()
+            time.sleep(0.005)
+        self.assertIsNone(self.page._drawing)
+        self.assertFalse(self.page._queue)
 
     def close_window(self):
         if self.window.page != "closed":
@@ -341,13 +350,165 @@ class PageTests(PageCase):
             self.page.clear()
         self.assertEqual([i.text for i in self.store.list()], ["keep"])
 
+    def test_stamp_and_search_run_off_the_ui_thread(self):
+        threads = []
+        stamp = self.page.store.stamp
+
+        def track():
+            threads.append(threading.get_ident())
+            return stamp()
+
+        with patch.object(self.page.store, "stamp", side_effect=track):
+            self.page.set_query("word")
+            self.wait_for_search()
+        self.assertTrue(threads)
+        self.assertNotIn(threading.get_ident(), threads)
+
+    def test_failed_search_cannot_copy_or_delete_a_previous_result(self):
+        item = self.store.add_text("previous")
+        self.page.reload()
+        with patch.object(self.page.store, "list", side_effect=OSError("busy")):
+            self.page.set_query("absent")
+            self.wait_for_search()
+        with patch.object(self.service, "copy_item") as copy:
+            self.page.copy_selected()
+            self.page.delete_selected()
+            copy.assert_not_called()
+        self.assertIsNotNone(self.store.get(item.id))
+        self.buttons("Try again")[0].invoke()
+        self.wait_for_search()
+        self.assertEqual(self.page.rows, [])
+
+    def test_exactly_one_page_of_matches_has_no_extra_load_button(self):
+        for number in range(clipui.PAGE_SIZE):
+            self.store.add_text(f"match {number}")
+        self.store.add_text("different")
+        self.page.set_query("match")
+        self.wait_for_search()
+        self.assertEqual(self.buttons("Load more"), [])
+        self.assertEqual(self.page.count_label.cget("text"), f"{clipui.PAGE_SIZE} matches")
+
+    def test_switching_filters_cancels_debounce_and_clear_keeps_the_filter(self):
+        item = self.store.add_text("starred")
+        self.store.set_favorite(item.id, True)
+        self.store.add_text("other")
+        self.page.query.set("missing")
+        self.page.set_filter("favorites")
+        self.assertIsNone(self.page.pending_search)
+        self.wait_for_search()
+        self.assertEqual(self.page.count_label.cget("text"), "0 matches")
+        self.page.clear_search.invoke()
+        self.wait_for_search()
+        self.assertEqual(self.page.filter, "favorites")
+        self.assertEqual(self.page.count_label.cget("text"), "1 match")
+        self.assertEqual(self.page.clear_search.winfo_manager(), "")
+
+    def test_enter_does_not_copy_a_different_query_or_filter(self):
+        self.store.add_text("alpha")
+        self.store.add_text("beta")
+        with patch.object(self.service, "copy_item") as copy:
+            self.page.query.set("alpha")
+            self.page.copy_selected()
+            self.page.set_query("beta")
+            self.wait_for_search()
+            self.page.set_query("alpha")
+            self.page.copy_selected()
+            self.page.set_filter("text")
+            self.wait_for_search()
+            copy.assert_not_called()
+
+    def test_leaving_the_page_cancels_scheduled_search_and_drawing(self):
+        for n in range(clipui.ROW_BATCH + 1):
+            self.store.add_text(str(n))
+        self.page.reload()
+        self.page.query.set("pending")
+        scheduled = (self.page.pending_search, self.page._drawing)
+        self.window.home()
+        callbacks = self.root.tk.call("after", "info")
+        for timer in scheduled:
+            self.assertIsNotNone(timer)
+            self.assertNotIn(timer, callbacks)
+
+    def test_unstarring_a_text_match_updates_the_reused_row(self):
+        item = self.store.add_text("meeting notes")
+        self.store.set_favorite(item.id, True)
+        self.store.set_label(item.id, "project")
+        self.page.set_query("meeting")
+        self.wait_for_search()
+        self.page.toggle_favorite(item.id)
+        self.wait_for_search()
+        self.assertEqual(self.page.rows[0].star.cget("text"), "☆")
+        self.assertFalse(self.page.rows[0].title.winfo_manager())
+
+    def test_preview_controls_remain_visible_in_a_small_window(self):
+        self.root.deiconify()
+        preview = clipui.TextPreview(
+            self.root, "Draft", "Line\n" * 150, lambda done: done("Please retry. " * 5)
+        )
+        preview.window.geometry("380x270")
+        self.root.update()
+        preview.copy_button.invoke()
+        self.root.update()
+        for widget in (preview.copy_button, preview.feedback, preview.text):
+            self.assertTrue(widget.winfo_ismapped())
+            self.assertLessEqual(
+                widget.winfo_rooty() + widget.winfo_height(),
+                preview.window.winfo_rooty() + preview.window.winfo_height(),
+            )
+
+    def test_preview_reports_copy_failure_and_can_retry(self):
+        item = self.store.add_text("preview")
+        self.page.view(item.id)
+        button = self.buttons("Copy")[0]
+        with patch.object(self.service, "copy_item", side_effect=d.DictationError("no clipboard")):
+            button.invoke()
+        self.assertEqual(button.cget("text"), "Copy")
+        self.assertIn("no clipboard", self.texts())
+        with patch.object(self.service, "copy_item"):
+            button.invoke()
+        self.assertEqual(button.cget("text"), "Copied")
+
+    def test_draft_preview_waits_for_copy_and_handles_closing_early(self):
+        replies = []
+        preview = clipui.TextPreview(self.root, "Draft", "reviewed", replies.append)
+        preview.copy_button.invoke()
+        self.assertEqual(preview.copy_button.cget("text"), "Copying…")
+        self.assertTrue(preview.copy_button.instate(["disabled"]))
+        replies.pop()("Please retry")
+        self.assertEqual(preview.feedback.cget("text"), "Please retry")
+        preview.copy_button.invoke()
+        preview.window.destroy()
+        replies.pop()("")
+
+    def test_draft_copy_checks_the_preview_text_and_reports_worker_errors(self):
+        with (
+            patch.object(self.window, "background", side_effect=lambda work, done: done(work())),
+            patch.object(
+                self.service, "action", side_effect=d.DictationError("Draft changed")
+            ) as action,
+        ):
+            results = []
+            self.window.copy_draft("reviewed", results.append)
+            action.assert_called_once_with("copy-concise", expected_draft="reviewed")
+            self.assertEqual(results, ["Draft changed"])
+
+    def test_deleting_last_selected_row_moves_highlight_and_updates_count(self):
+        self.store.add_text("first")
+        self.store.add_text("second")
+        self.page.reload()
+        self.page.move(1)
+        self.page.delete_selected()
+        self.assertEqual(self.page.selected, 0)
+        self.assertEqual(self.page.count_label.cget("text"), "1 item")
+        self.assertEqual(self.page.rows[0].frame.cget("background"), self.window.colors["selected"])
+
     def test_long_histories_load_in_pages(self):
         for number in range(clipui.PAGE_SIZE + 10):
             self.store.add_text(f"item {number}", now=float(number))
         self.page.reload()
         # The first rows appear at once; the rest follow a batch per frame.
         self.assertEqual(len(self.page.rows), clipui.ROW_BATCH)
-        self.page._flush()
+        self.wait_for_rows()
         self.assertEqual(len(self.page.rows), clipui.PAGE_SIZE)
         texts = [row.item.text for row in self.page.rows]
         self.assertEqual(texts, [f"item {n}" for n in range(59, 59 - clipui.PAGE_SIZE, -1)])
@@ -359,11 +520,14 @@ class PageTests(PageCase):
         frames = {row.item.id: row.frame for row in self.page.rows}
         self.store.add_text("newest", now=100.0)
         self.page.reload()
-        self.page._flush()
+        self.wait_for_rows()
         kept = [row for row in self.page.rows if row.item.id in frames]
         self.assertTrue(all(frames[row.item.id] is row.frame for row in kept))
         self.assertEqual(self.page.rows[0].item.text, "newest")
         self.buttons("Load more")[0].invoke()
+        self.assertTrue(self.page._searching)
+        self.wait_for_search()
+        self.wait_for_rows()
         self.assertEqual(len(self.page.rows), clipui.PAGE_SIZE + 11)
         self.assertEqual(self.buttons("Load more"), [])
 
@@ -429,6 +593,8 @@ class PageTests(PageCase):
             self.page.edit_label(item.id)
         self.assertEqual(self.store.get(item.id).label, "")
         self.assertFalse(self.page.rows[0].title.winfo_manager())
+        self.wait_for_search()
+        self.assertEqual(self.page.rows, [])
 
     def test_a_label_set_elsewhere_shows_and_unstarring_drops_it(self):
         item = self.store.add_text("address", now=1.0)
@@ -552,6 +718,8 @@ class PageTests(PageCase):
         self.page.reload()
         before = [row.frame for row in self.page.rows]
         self.page.load_more()
+        self.wait_for_search()
+        self.wait_for_rows()
         self.assertEqual([row.frame for row in self.page.rows][: len(before)], before)
         self.assertEqual(len(self.page.rows), clipui.PAGE_SIZE + 3)
 

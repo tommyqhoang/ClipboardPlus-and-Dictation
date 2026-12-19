@@ -572,14 +572,14 @@ class Service:
                 )
         return found
 
-    def action(self, action: str) -> None:
+    def action(self, action: str, *, expected_draft: str | None = None) -> None:
         config = d.Config(self.paths)
         if action == "copy":
             d.copy_text(config, self.paths)
         elif action == "copy-concise":
             import rewriting
 
-            rewriting.run(config, self.paths, "copy")
+            rewriting.run(config, self.paths, "copy", expected_draft=expected_draft)
         else:
             d.dispatch(config, self.paths, action)
 

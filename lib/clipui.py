@@ -119,6 +119,8 @@ class ClipboardPage:
         self._search_indicator: ttk.Label | None = None
         self._indicator_after: str | None = None
         self._copy_after_search = False
+        self._load_failed = False
+        self._has_more = False
         self.query.trace_add("write", lambda *_: self._query_changed())
 
     # -- layout ------------------------------------------------------------
@@ -132,7 +134,10 @@ class ClipboardPage:
         search = ttk.Frame(bar, style="Toolbar.TFrame")
         search.pack(fill="x")
         entry = self.entry = ttk.Entry(search, textvariable=self.query)
-        entry.pack(fill="x")
+        self.clear_search = ttk.Button(
+            search, text="Clear search", style="Small.TButton", command=self.clear_query
+        )
+        entry.pack(side="left", fill="x", expand=True)
         entry.bind("<Return>", lambda _: self.copy_selected())
         entry.bind("<Escape>", lambda _: self.escape())
         entry.bind("<Down>", lambda _: self.move(1))
@@ -214,6 +219,12 @@ class ClipboardPage:
 
     def cancel_search(self) -> None:
         """Invalidate a result when the user leaves or rebuilds this page."""
+        self._cancel_debounce()
+        self._copy_after_search = False
+        if self._initial_load is not None:
+            self.app.root.after_cancel(self._initial_load)
+            self._initial_load = None
+        self._stop_drawing()
         self._search_generation += 1
         if self._search_future is not None and not self._search_future.done():
             self._search_future.cancel()
@@ -237,8 +248,14 @@ class ClipboardPage:
     def _show_placeholder(self) -> None:
         if self.query.get():
             self.placeholder.place_forget()
+            self.clear_search.pack(side="right", padx=(8, 0))
         else:
+            self.clear_search.pack_forget()
             self.placeholder.place(in_=self.entry, x=8, rely=0.5, anchor="w")
+
+    def clear_query(self) -> None:
+        self.set_query("")
+        self.entry.focus_set()
 
     def focus_search(self) -> None:
         """Ready to type a search, with any earlier one selected so typing replaces it."""
@@ -248,19 +265,22 @@ class ClipboardPage:
 
     # -- searching ---------------------------------------------------------
     def _query_changed(self) -> None:
+        self._copy_after_search = False
         if hasattr(self, "placeholder"):
             self._show_placeholder()
         self._schedule_search()
 
     def _schedule_search(self) -> None:
-        if self.pending_search is not None:
-            self.app.root.after_cancel(self.pending_search)
+        self._cancel_debounce()
         self.pending_search = self.app.root.after(SEARCH_DELAY_MS, self.run_pending_search)
 
-    def run_pending_search(self) -> None:
+    def _cancel_debounce(self) -> None:
         if self.pending_search is not None:
             self.app.root.after_cancel(self.pending_search)
             self.pending_search = None
+
+    def run_pending_search(self) -> None:
+        self._cancel_debounce()
         self.limit = PAGE_SIZE
         self.selected = 0
         self._request_search()
@@ -279,16 +299,7 @@ class ClipboardPage:
         kind = {"images": "image", "text": "text"}.get(self.filter, "")
         favorites = self.filter == "favorites"
         source = "dictation" if self.filter == "dictation" else ""
-        limit = self.limit
-        try:
-            signature = self._current_signature()
-            self._signature = signature
-        except (clipstore.StoreError, sqlite3.Error, OSError, d.DictationError) as exc:
-            telemetry.capture(exc, level="warning", page="clipboard")
-            self._searching = False
-            self._show_load_error()
-            return
-
+        limit = self.limit + 1  # One extra match tells us whether another page exists.
         self._searching = True
         # Most searches finish in a few milliseconds; a label that appears and vanishes
         # inside one keystroke only shoves the list down and back up. Show it for the
@@ -299,8 +310,11 @@ class ClipboardPage:
             SEARCH_INDICATOR_MS, lambda: self._show_search_indicator(generation)
         )
 
-        def work() -> tuple[clipstore.Items | None, Exception | None]:
+        def work() -> tuple[clipstore.Items, tuple[Any, ...]] | Exception:
             try:
+                # stamp() shares the database lock with an earlier search. Waiting
+                # for it on the UI thread would freeze typing until that query ends.
+                signature = self._current_signature()
                 return (
                     self.store.list(
                         query=query,
@@ -309,26 +323,27 @@ class ClipboardPage:
                         source=source,
                         limit=limit,
                     ),
-                    None,
+                    signature,
                 )
             except Exception as exc:  # noqa: BLE001 - background failures must end the busy state.
-                return None, exc
+                return exc
 
-        def done(result: tuple[clipstore.Items | None, Exception | None]) -> None:
+        def done(result: tuple[clipstore.Items, tuple[Any, ...]] | Exception) -> None:
             if generation != self._search_generation:
                 return
             self._search_future = None
             self._searching = False
             if self.app.page != "clipboard" or self.app.clipboard_page is not self:
                 return
-            items, problem = result
-            if problem is not None or items is None:
-                self._copy_after_search = False
-                if problem is not None:
-                    telemetry.capture(problem, level="warning", page="clipboard")
+            if self.pending_search is not None:
+                return  # Input changed while the previous query was running.
+            if self.app.status.get() == "Searching clipboard…":
+                self.app.status.set("")
+            if isinstance(result, Exception):
+                telemetry.capture(result, level="warning", page="clipboard")
                 self._show_load_error()
                 return
-            self.reload(items, signature)
+            self.reload(*result)
             if self._copy_after_search:
                 self._copy_after_search = False
                 self.copy_selected()
@@ -361,15 +376,15 @@ class ClipboardPage:
         self.run_pending_search()
 
     def set_filter(self, name: str) -> None:
+        self._copy_after_search = False
         self.filter = name
-        self.limit = PAGE_SIZE
-        self.selected = 0
-        self._request_search()
+        self.run_pending_search()
 
     def show_all(self) -> None:
         """Leave a search or filter that found nothing."""
         self.query.set("")
         self.set_filter("all")
+        self.entry.focus_set()
 
     # -- keyboard ----------------------------------------------------------
     def move(self, step: int) -> str:
@@ -379,8 +394,10 @@ class ClipboardPage:
         if self._searching:
             return "break"
         if self.rows:
+            previous = self.selected
             self.selected = max(0, min(len(self.rows) - 1, self.selected + step))
-            self._paint_selection()
+            for index in {previous, self.selected}:
+                self.rows[index].paint(self._resting(index))
             self._reveal(self.rows[self.selected])
         return "break"
 
@@ -423,7 +440,7 @@ class ClipboardPage:
             kind=kind,
             favorites=self.filter == "favorites",
             source="dictation" if self.filter == "dictation" else "",
-            limit=self.limit,
+            limit=self.limit + 1,
         )
 
     def _paused(self) -> bool:
@@ -445,7 +462,7 @@ class ClipboardPage:
 
     def refresh(self) -> None:
         """Redraw only when the history or the pause state changed."""
-        if self._initial_load is not None:
+        if self._initial_load is not None or self.pending_search is not None or self._searching:
             return
         try:
             signature = self._current_signature()
@@ -491,6 +508,9 @@ class ClipboardPage:
             self._show_load_error()
             return
         assert items is not None
+        self._load_failed = False
+        self._has_more = len(items) > self.limit
+        items = items[: self.limit]
         self._signature = signature
         self._clear_search_indicator()
         for child in self.banner.winfo_children() + self.list_frame.winfo_children():
@@ -560,6 +580,8 @@ class ClipboardPage:
             previous.cancel()
         self._search_future = None
         self._searching = False
+        self._copy_after_search = False
+        self._load_failed = True
         self._stop_drawing()
         for child in self.list_frame.winfo_children():
             if child is not self.card:
@@ -577,7 +599,7 @@ class ClipboardPage:
             self.banner,
             text="Try again",
             style="Small.TButton",
-            command=self.reload,
+            command=self._request_search,
         ).pack(anchor="w", pady=(0, 8))
 
     def _storage_problem(
@@ -618,12 +640,6 @@ class ClipboardPage:
                 row.frame.destroy()
             self._spare = {}
 
-    def _flush(self) -> None:
-        """Draw every waiting row now (before work that needs the whole list)."""
-        while self._queue:
-            self._draw_more()
-        self._stop_drawing()
-
     def _stop_drawing(self) -> None:
         if self._drawing is not None:
             self.app.root.after_cancel(self._drawing)
@@ -642,7 +658,8 @@ class ClipboardPage:
             return
         wanted = [str(row.frame) for row in self.rows]
         packed = [str(widget) for widget in self.card.pack_slaves()]
-        if [name for name in packed if name in set(wanted)] == wanted:
+        wanted_names = set(wanted)
+        if [name for name in packed if name in wanted_names] == wanted:
             return
         for row in self.rows:
             row.frame.pack_forget()
@@ -655,14 +672,18 @@ class ClipboardPage:
             self._empty()
         for child in self.footer.winfo_children():
             child.destroy()
-        if shown >= self.limit:
+        if self._has_more:
             ttk.Button(
                 self.footer, text="Load more", style="Small.TButton", command=self.load_more
             ).pack()
         # self._signature[0] is the same COUNT(*) reload() just took; no need to ask again.
         assert self._signature is not None
         total = self._signature[0]
-        self.count_label.configure(text=f"{total} item{'s' if total != 1 else ''}" if total else "")
+        if self.query.get().strip() or self.filter != "all":
+            count = f"{shown}{'+' if self._has_more else ''} {'match' if shown == 1 else 'matches'}"
+        else:
+            count = f"{total} item{'s' if total != 1 else ''}" if total else ""
+        self.count_label.configure(text=count)
         if total:
             if not self.clear_button.winfo_manager():
                 # Rightmost: packed ahead of the count when the count is shown.
@@ -678,8 +699,15 @@ class ClipboardPage:
         empty = ttk.Frame(self.list_frame)
         empty.pack(fill="x", pady=(28, 8))
         if self.query.get().strip() or self.filter != "all":
-            what = f"“{self.query.get().strip()}”" if self.query.get().strip() else "this filter"
-            ttk.Label(empty, text=f"Nothing matches {what}.", style="Subtitle.TLabel").pack()
+            query = self.query.get().strip()
+            what = f"“{preview(query)}”" if query else "this filter"
+            ttk.Label(
+                empty,
+                text=f"Nothing matches {what}.",
+                style="Subtitle.TLabel",
+                wraplength=min(460, self.app.wraplength),
+                justify="center",
+            ).pack()
             ttk.Button(
                 empty, text="Show everything", style="Small.TButton", command=self.show_all
             ).pack(pady=(10, 0))
@@ -699,16 +727,10 @@ class ClipboardPage:
 
     def load_more(self) -> None:
         """Add the next page below the rows already drawn instead of redrawing them all."""
-        if self._searching:
+        if self._searching or self.pending_search is not None or not self._has_more:
             return
         self.limit += PAGE_SIZE
-        self._flush()
-        have = {row.item.id for row in self.rows}
-        items = self._items()
-        for item in items:
-            if item.id not in have:
-                self._add_row(item)
-        self._finish(len(items))
+        self._request_search()
 
     # -- rows --------------------------------------------------------------
     def _list_card(self) -> tk.Frame:
@@ -871,6 +893,10 @@ class ClipboardPage:
         self.rows.remove(row)
         if not self.rows:
             self.reload()  # Older items, or the empty-history hint, take its place.
+        else:
+            self.selected = min(self.selected, len(self.rows) - 1)
+            self._paint_selection()
+            self._finish(len(self.rows) + len(self._queue))
 
     # -- actions -----------------------------------------------------------
     def toggle_favorite(self, item_id: int) -> None:
@@ -896,6 +922,8 @@ class ClipboardPage:
             else:
                 row.star.configure(text="★" if row.item.favorite else "☆")
                 self._show_label(row)
+                if item.label and not row.item.favorite and self.query.get().strip():
+                    self._request_search()  # Removing the label may remove the match.
         except (clipstore.StoreError, sqlite3.Error, OSError, d.DictationError) as exc:
             self._storage_problem(exc)
 
@@ -929,6 +957,8 @@ class ClipboardPage:
             if row is not None:
                 row.item = self.store.get(item_id) or row.item
                 self._show_label(row)
+                if self.query.get().strip():
+                    self._request_search()
         except (clipstore.StoreError, sqlite3.Error, OSError, d.DictationError) as exc:
             self._storage_problem(exc)
 
@@ -938,7 +968,7 @@ class ClipboardPage:
         if self._searching:
             self.app.status.set("Searching clipboard…")
             return None
-        if not self.rows:
+        if self._load_failed or not self.rows:
             return None
         return self.rows[min(self.selected, len(self.rows) - 1)].item.id
 
@@ -978,28 +1008,30 @@ class ClipboardPage:
             self.app.status.set("Searching clipboard…")
             self._copy_after_search = True
             return "break"
-        if self.rows:
+        if self.rows and not self._load_failed:
             self.copy(self.rows[min(self.selected, len(self.rows) - 1)].item.id)
         return "break"
 
-    def copy(self, item_id: int) -> None:
+    def copy(self, item_id: int) -> bool:
         if self._searching:
             self.app.status.set("Searching clipboard…")
-            return
+            return False
         try:
             item = self.store.get(item_id)
         except (clipstore.StoreError, sqlite3.Error, OSError) as exc:
             self._storage_problem(exc)
-            return
+            return False
         if item is None:
-            return
+            self.app.status.set("This item is no longer in your history.")
+            return False
         try:
             self.app.service.copy_item(item, self.store)
         except d.DictationError as exc:
             self.app.status.set(str(exc))
-            return
+            return False
         telemetry.event("clipboard_copy", kind=item.kind, favorite=item.favorite)
         self.app.status.set("Copied. Paste it anywhere.")
+        return True
 
     def delete(self, item_id: int) -> None:
         if self._searching:
@@ -1073,7 +1105,10 @@ class ClipboardPage:
             return
         if item is not None and item.kind != "image":
             TextPreview(
-                self.app.root, item.label or "Clipboard text", item.text, lambda: self.copy(item_id)
+                self.app.root,
+                item.label or "Clipboard text",
+                item.text,
+                lambda done: done("" if self.copy(item_id) else self.app.status.get()),
             )
 
     def ask_clear(self, linked: bool) -> tuple[bool, bool] | None:
@@ -1160,7 +1195,7 @@ class TextPreview:
         parent: tk.Misc,
         title: str,
         text: str,
-        copy: Callable[[], None],
+        copy: Callable[[Callable[[str], None]], None],
         copy_label: str = "Copy",
     ) -> None:
         window = self.window = tk.Toplevel(parent)
@@ -1169,32 +1204,57 @@ class TextPreview:
         window.geometry("640x460")
         body = ttk.Frame(window, padding=16)
         body.pack(fill="both", expand=True)
+        # Reserve the controls first, even when the text requests more than the window.
+        row = ttk.Frame(body)
+        row.pack(side="bottom", fill="x", pady=(12, 0))
+        self.feedback = ttk.Label(body, style="Error.TLabel")
+        self.feedback.pack(side="bottom", fill="x")
+        self.feedback.bind(
+            "<Configure>", lambda event: self.feedback.configure(wraplength=max(1, event.width))
+        )
         area = ttk.Frame(body)
         area.pack(fill="both", expand=True)
-        content = self.text = tk.Text(area, wrap="word", padx=10, pady=10)
+        content = self.text = tk.Text(
+            area, wrap="word", padx=14, pady=12, font="TkTextFont", spacing2=3, spacing3=4
+        )
         scroll = ttk.Scrollbar(area, orient="vertical", command=content.yview)
         content.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         content.pack(side="left", fill="both", expand=True)
         content.insert("1.0", text)
         content.configure(state="disabled")
-        row = ttk.Frame(body)
-        row.pack(fill="x", pady=(12, 0))
-        self.copy_button = ttk.Button(row, text=copy_label, command=lambda: self.copied(copy))
+        self._restore_timer: str | None = None
+        self.copy_button = ttk.Button(
+            row, text=copy_label, style="Primary.TButton", command=lambda: self.start_copy(copy)
+        )
         self.copy_button.pack(side="left")
         ttk.Button(row, text="Close", command=window.destroy).pack(side="right")
         self.copy_label = copy_label
         window.bind("<Escape>", lambda _: window.destroy())
 
-    def copied(self, copy: Callable[[], None]) -> None:
-        """Copy, and say so here: the main window's status is hidden behind this one."""
-        copy()
+    def start_copy(self, copy: Callable[[Callable[[str], None]], None]) -> None:
+        """Wait for the clipboard operation before showing a confirmation."""
+        if self._restore_timer is not None:
+            self.window.after_cancel(self._restore_timer)
+            self._restore_timer = None
+        self.feedback.configure(text="")
+        self.copy_button.configure(text="Copying…", state="disabled")
+        copy(self.copy_finished)
+
+    def copy_finished(self, problem: str) -> None:
+        if not self.window.winfo_exists():
+            return
+        self.copy_button.configure(state="normal")
+        if problem:
+            self.restore()
+            self.feedback.configure(text=problem)
+            return
         self.copy_button.configure(text="Copied")
-        self.window.after(1500, self.restore)
+        self._restore_timer = self.window.after(1500, self.restore)
 
     def restore(self) -> None:
-        if self.copy_button.winfo_exists():
-            self.copy_button.configure(text=self.copy_label)
+        self._restore_timer = None
+        self.copy_button.configure(text=self.copy_label)
 
 
 class DisconnectDialog:

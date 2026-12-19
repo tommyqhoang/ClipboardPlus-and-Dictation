@@ -40,7 +40,7 @@ ln -s Resources/_internal "$APP/Contents/Frameworks"
 # notices are already in Resources): codesign expects code, and only code, in MacOS.
 for entry in "$APP/Contents/MacOS"/*; do
   [[ -L "$entry" ]] && continue
-  if [[ -d "$entry" ]] || ! file -b "$entry" | grep -q 'Mach-O'; then
+  if [[ -d "$entry" ]] || ! file -b "$entry" | grep 'Mach-O' >/dev/null; then
     rm -rf -- "$entry"
   fi
 done
@@ -99,7 +99,7 @@ while IFS= read -r -d '' f; do
   # order differs between macOS filesystems and architectures; sign the main
   # executable explicitly after every other Mach-O instead of trusting it.
   [[ "$f" == "$APP/Contents/MacOS/menubar" ]] && continue
-  if file -b "$f" | grep -q 'Mach-O'; then
+  if file -b "$f" | grep 'Mach-O' >/dev/null; then
     sign "$f"
   fi
 done < <(find "$APP/Contents" -type f -print0)

@@ -20,7 +20,7 @@ else:
 
 
 # Shown in crash reports and statistics; raise it with every release.
-APP_VERSION = "1.7.2"
+APP_VERSION = "1.7.3"
 
 
 def platform_name() -> str:
