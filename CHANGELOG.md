@@ -5,6 +5,8 @@ history; versions follow the `v*` release tags.
 
 ## [Unreleased]
 
+## [1.7.4] - 2026-12-19
+
 ### Fixed
 - The Mac app now uses the system certificate file for secure update checks
   when no custom certificate settings are present. Certificate errors and
