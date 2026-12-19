@@ -275,10 +275,19 @@ class ReleasePipelineTests(unittest.TestCase):
         self.assertNotIn("/continuous/", self.release)
         self.assertNotIn("ffmpeg-release-amd64-static", self.release)
         self.assertNotIn("ffmpeg-release-essentials", self.release)
-        for name in ("FFMPEG_WINDOWS_SHA256", "APPIMAGETOOL_SHA256"):
+        for name in ("FFMPEG_WINDOWS_SHA256", "FFMPEG_MACOS_SHA256", "APPIMAGETOOL_SHA256"):
             self.assertRegex(self.release, rf"{name}: [0-9a-f]{{64}}")
         self.assertIn("sha256sum -c -", self.release)
         self.assertIn("Get-FileHash", self.release)
+
+    def test_macos_recorder_uses_verified_source_and_checks_the_packaged_binary(self):
+        self.assertNotIn("brew install ffmpeg", self.release)
+        self.assertIn(
+            'echo "$FFMPEG_MACOS_SHA256  $src/ffmpeg.tar.xz" | shasum -a 256 -c -', self.release
+        )
+        self.assertIn('recorder="$app/Contents/MacOS/ffmpeg"', self.release)
+        for feature in ("avfoundation", "pcm_s16le", "aresample", "pipe"):
+            self.assertIn(f"grep -w {feature}", self.release)
 
     def test_linux_bundles_no_ffmpeg_because_it_records_through_arecord(self):
         self.assertNotIn("FFMPEG_LINUX", self.release)

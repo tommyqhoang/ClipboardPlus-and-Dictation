@@ -35,7 +35,7 @@ jobs:
           version="$(python3 -c "import sys; sys.path.insert(0, 'lib'); import desktop; print(desktop.APP_VERSION)")"
           tag="v$version"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null | grep -qx false ||
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null | grep -x false >/dev/null ||
             git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
             echo "$tag is already released; nothing to do."
             echo "release=false" >> "$GITHUB_OUTPUT"
@@ -95,6 +95,8 @@ jobs:
       # Supply chain: exact versioned URLs, each verified against a SHA-256 below.
       # Bump the URL and hash together (sha256sum the download; gyan.dev also
       # publishes the Windows hash next to the archive as <name>.sha256).
+      FFMPEG_MACOS_URL: https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
+      FFMPEG_MACOS_SHA256: 1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
       FFMPEG_WINDOWS_URL: https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.zip
       FFMPEG_WINDOWS_SHA256: 60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba
       APPIMAGETOOL_VERSION: "1.9.1"
@@ -149,20 +151,22 @@ jobs:
           cp /tmp/whisper.cpp/build/bin/whisper-cli dist/clipboardplus/
           cp /tmp/whisper.cpp/build/bin/whisper-server dist/clipboardplus/
 
-          # Homebrew's ffmpeg is a native build for this runner's own arch, but
-          # dynamically linked against Homebrew's own dylibs, which don't exist
-          # on an end user's Mac — copy it in and let dylibbundler pull its
-          # dependency tree into a sibling libs/ folder, rewriting load paths
-          # to find it there instead of under /opt/homebrew.
-          # (Homebrew bottles are checksum-verified by brew itself but float with
-          # the formula version; the exact version is logged for the record.)
-          brew install ffmpeg dylibbundler
-          ffmpeg -version | head -1
-          cp "$(brew --prefix ffmpeg)/bin/ffmpeg" dist/clipboardplus/ffmpeg
-          dylibbundler -od -b \
-            -x dist/clipboardplus/ffmpeg \
-            -d dist/clipboardplus/libs/ \
-            -p @executable_path/libs/
+          # Build just the microphone path. Intel Homebrew builds the entire video
+          # stack from source and can collide with the runner's preinstalled Python.
+          src="$(mktemp -d)"
+          curl -fsSL --retry 3 "$FFMPEG_MACOS_URL" -o "$src/ffmpeg.tar.xz"
+          echo "$FFMPEG_MACOS_SHA256  $src/ffmpeg.tar.xz" | shasum -a 256 -c -
+          tar -xf "$src/ffmpeg.tar.xz" -C "$src" --strip-components=1
+          (
+            cd "$src"
+            ./configure --disable-everything --disable-autodetect --disable-network \
+              --disable-doc --disable-debug --disable-ffplay --disable-ffprobe --disable-x86asm \
+              --enable-avfoundation --enable-indev=avfoundation \
+              --enable-decoder='pcm_*' --enable-encoder=pcm_s16le --enable-muxer=pcm_s16le \
+              --enable-protocol=pipe --enable-filter=aresample,aformat,anull
+            make -j"$(sysctl -n hw.ncpu)" ffmpeg
+          )
+          cp "$src/ffmpeg" dist/clipboardplus/ffmpeg
       - name: Bundle ffmpeg + whisper.cpp (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -373,7 +377,13 @@ jobs:
           test -f "$mount/Install Clipboard+.command"
           test -f "$mount/Uninstall Clipboard+.command"
           test -f "$app/Contents/Resources/LICENSE"
-          test -x "$app/Contents/MacOS/ffmpeg"
+          recorder="$app/Contents/MacOS/ffmpeg"
+          test -x "$recorder"
+          "$recorder" -hide_banner -devices | grep -w avfoundation
+          "$recorder" -hide_banner -muxers | grep -w s16le
+          "$recorder" -hide_banner -encoders | grep -w pcm_s16le
+          "$recorder" -hide_banner -filters | grep -w aresample
+          "$recorder" -hide_banner -protocols | grep -w pipe
           codesign --verify --deep --strict --verbose=2 "$app"
           if [ "${{ steps.signing.outputs.apple }}" = "true" ]; then
             spctl --assess --type execute --verbose=2 "$app"

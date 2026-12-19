@@ -17,12 +17,12 @@ Architectures: the release builds Linux x86_64, Windows x86_64, macOS Intel
 (x86_64) and macOS Apple silicon (arm64). There is no Linux ARM64 or Windows
 ARM64 installer; those users use the source install.
 
-Licensing: `LICENSE` and `THIRD-PARTY-NOTICES.md` (whisper.cpp MIT, ffmpeg GPL
-with a source offer on macOS and Windows) are copied into every installer.
+Licensing: `LICENSE` and `THIRD-PARTY-NOTICES.md` (whisper.cpp MIT, FFmpeg LGPL on
+macOS and GPL on Windows, with a source offer) are copied into every installer.
 
 The commands below produce a bundle with no ffmpeg or whisper.cpp — that
 bundling is a separate step CI runs after `pyinstaller` and before wrapping
-(fetches ffmpeg on macOS and Windows, builds whisper.cpp from the same pinned source
+(builds FFmpeg on macOS, downloads it on Windows, builds whisper.cpp from the same pinned source
 install.sh uses, and copies both into `dist/clipboardplus/`); see the
 "Bundle ffmpeg + whisper.cpp" steps in `.github/workflows/release.yml` for
 the exact commands to reproduce that locally.
@@ -40,12 +40,12 @@ the exact commands to reproduce that locally.
   only after all installer assets and checksums are ready.
 - Pinned inputs: Python packages in `requirements-gui.txt` (GUI toolkits, the
   single place these pins live) and `requirements-release.txt` (adds the
-  PyInstaller version); action SHAs; whisper.cpp tag + commit; the Windows ffmpeg URL with
+  PyInstaller version); action SHAs; whisper.cpp tag + commit; the macOS and Windows FFmpeg URLs with
   SHA-256 (`FFMPEG_*` in `release.yml`); `appimagetool` release tag with
   SHA-256; Inno Setup version. To bump a downloaded tool, change the URL and its
   hash together (download it and run `sha256sum`); a mismatch fails the build.
-  macOS ffmpeg comes from Homebrew (brew verifies its bottle; the version floats
-  and is logged).
+  The macOS build compiles FFmpeg from verified source for AVFoundation input
+  and PCM output. The mounted DMG is checked for both capabilities.
 - After wrapping, each installer is inspected on the runner: AppImage extracted
   and its contents checked, DMG mounted and verified with `codesign` (and
   `spctl` / `stapler` when notarized), Windows installer silently installed
@@ -115,9 +115,7 @@ repo-level `uninstall.sh` / `uninstall.ps1` handle source installs (`--purge` /
 `build-dmg.sh` ad-hoc re-signs every Mach-O in the bundle (innermost first,
 then the `.app`) and verifies with `codesign --verify --deep --strict`. This
 is mandatory even for the "unsigned" build: Apple Silicon refuses to exec
-unsigned or invalidly-signed native code, and the dylibbundler step that
-bundles Homebrew's ffmpeg invalidates ffmpeg's shipped signatures by
-rewriting load paths. Ad-hoc signing is NOT Developer ID signing — the app
+unsigned or invalidly signed native code. Ad-hoc signing is NOT Developer ID signing — the app
 still isn't notarized, so the DMG also ships an `Install Clipboard+.command`
 helper: double-clicking it copies the app to /Applications, strips the
 download-quarantine flag Gatekeeper blocks on ("damaged and can't be
