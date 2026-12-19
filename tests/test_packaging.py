@@ -321,6 +321,10 @@ class ReleasePipelineTests(unittest.TestCase):
         self.assertIn("only after all installer assets and checksums are ready", docs)
         self.assertNotIn("A `v*` tag runs `release.yml`", docs)
 
+    # On Windows, a bare "bash" resolves to System32's WSL launcher, which exits 1
+    # with no output when no Linux distro is installed. The script's logic is
+    # exercised on the Linux and macOS runners.
+    @unittest.skipIf(sys.platform == "win32", "runs the step's bash script")
     def test_signing_steps_only_run_when_secrets_exist(self):
         secret_names = (
             "APPLE_CERTIFICATE",
